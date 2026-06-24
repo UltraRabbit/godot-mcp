@@ -1674,6 +1674,18 @@ func manage_resource(params):
         quit(1)
 
 
+func _normalize_node_path(path: String) -> String:
+    """Normalize node path for Godot 4.x .tscn format.
+    Converts absolute paths like 'root' or '/root' to '.' (relative root).
+    Converts '/root/NodeName' to 'NodeName' (relative child of root).
+    """
+    if path == "root" or path == "/root":
+        return "."
+    if path.begins_with("/root/"):
+        return path.substr(6)
+    return path
+
+
 func manage_scene_signals(params):
     var scene_path = params.get("scene_path", "")
     var action = params.get("action", "list")
@@ -1698,8 +1710,8 @@ func manage_scene_signals(params):
         print("SIGNALS_JSON_END")
     elif action == "add":
         var signal_name = params.get("signal_name", "")
-        var source_path = params.get("source_path", ".")
-        var target_path = params.get("target_path", ".")
+        var source_path = _normalize_node_path(params.get("source_path", "."))
+        var target_path = _normalize_node_path(params.get("target_path", "."))
         var method = params.get("method", "")
         var conn_line = '[connection signal="%s" from="%s" to="%s" method="%s"]' % [signal_name, source_path, target_path, method]
         content += "\n" + conn_line + "\n"

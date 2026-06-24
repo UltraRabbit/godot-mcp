@@ -40,6 +40,11 @@ const GODOT_DEBUG_MODE: boolean = true; // Always use GODOT DEBUG MODE
 
 const execFileAsync = promisify(execFile);
 
+// Remote mode: when GODOT_MCP_GAME_HOST is set to a non-localhost address,
+// skip launching the Godot process and connect directly to the remote instance.
+const REMOTE_GODOT_HOST = process.env.GODOT_MCP_GAME_HOST || '';
+const IS_REMOTE_MODE = REMOTE_GODOT_HOST && REMOTE_GODOT_HOST !== '127.0.0.1' && REMOTE_GODOT_HOST !== 'localhost';
+
 // Derive __filename and __dirname in ESM
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -411,14 +416,16 @@ class GodotServer {
     const retryDelay = 500;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (!this.activeProcess) {
+      // In remote mode, skip the activeProcess check (no local process to track)
+      if (!IS_REMOTE_MODE && !this.activeProcess) {
         this.logDebug('Game process no longer running, aborting connection');
         return;
       }
 
       try {
         await new Promise<void>((resolve, reject) => {
-          const socket = createConnection({ host: '127.0.0.1', port: this.INTERACTION_PORT }, () => {
+          const host = process.env.GODOT_MCP_GAME_HOST || '127.0.0.1';
+          const socket = createConnection({ host, port: this.INTERACTION_PORT }, () => {
             this.gameConnection.socket = socket;
             this.gameConnection.connected = true;
             this.gameConnection.responseBuffer = '';
@@ -543,7 +550,8 @@ class GodotServer {
     argsFn: (a: any) => Record<string, any>,
     timeoutMs?: number
   ): Promise<any> {
-    if (!this.activeProcess) return createErrorResponse('No active Godot process. Use run_project first.');
+    // In remote mode, skip the activeProcess check (no local process)
+    if (!IS_REMOTE_MODE && !this.activeProcess) return createErrorResponse('No active Godot process. Use run_project first.');
     if (!this.gameConnection.connected) return createErrorResponse('Not connected to game interaction server.');
     args = normalizeParameters(args || {});
     try {
@@ -3615,6 +3623,45 @@ class GodotServer {
     }
 
     try {
+      // Remote mode: skip local Godot process, connect directly to remote instance
+      if (IS_REMOTE_MODE) {
+        this.logDebug(`Remote mode enabled (GODOT_MCP_GAME_HOST=${REMOTE_GODOT_HOST}), skipping local Godot process`);
+
+        // Validate project path anyway (for consistency)
+        const projectFile = join(args.projectPath, 'project.godot');
+        if (!existsSync(projectFile)) {
+          return createErrorResponse(
+            `Not a valid Godot project: ${args.projectPath}`
+          );
+        }
+
+        // Disconnect any existing connection before connecting to remote
+        if (this.activeProcess) {
+          this.logDebug('Killing existing local Godot process before connecting to remote');
+          this.disconnectFromGame();
+          if (this.gameConnection.projectPath) {
+            this.removeInteractionServer(this.gameConnection.projectPath);
+          }
+          this.activeProcess.process.kill();
+        }
+
+        // Connect to remote game (fire-and-forget)
+        this.gameConnection.projectPath = args.projectPath;
+        this.connectToGame(args.projectPath).catch(err => {
+          this.logDebug(`Failed to connect to remote game interaction server: ${err}`);
+        });
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Remote mode: connecting to game interaction server at ${REMOTE_GODOT_HOST}:${this.INTERACTION_PORT}...`,
+            },
+          ],
+        };
+      }
+
+      // Local mode: full Godot process lifecycle
       // Check if the project directory exists and contains a project.godot file
       const projectFile = join(args.projectPath, 'project.godot');
       if (!existsSync(projectFile)) {
@@ -3709,6 +3756,18 @@ class GodotServer {
    * Handle the get_debug_output tool
    */
   private async handleGetDebugOutput() {
+    // Remote mode: no local process, nothing to report
+    if (IS_REMOTE_MODE) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ message: 'Remote mode: no local Godot process to get debug output from' }),
+          },
+        ],
+      };
+    }
+
     if (!this.activeProcess) {
       return createErrorResponse(
         'No active Godot process.'
@@ -3736,6 +3795,21 @@ class GodotServer {
    * Handle the stop_project tool
    */
   private async handleStopProject() {
+    // Remote mode: just disconnect, no local process to stop
+    if (IS_REMOTE_MODE) {
+      this.logDebug('Remote mode: disconnecting from remote game');
+      this.disconnectFromGame();
+      this.gameConnection.projectPath = null;
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ message: 'Disconnected from remote game interaction server' }),
+          },
+        ],
+      };
+    }
+
     if (!this.activeProcess) {
       return createErrorResponse(
         'No active Godot process to stop.'

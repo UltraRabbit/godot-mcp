@@ -1008,7 +1008,7 @@ describe('Handler source structure', () => {
 
   it('gameCommand checks activeProcess and gameConnection', () => {
     // Verify the gameCommand helper has the guard checks
-    expect(sourceCode).toContain("if (!this.activeProcess) return createErrorResponse('No active Godot process");
+    expect(sourceCode).toContain("if (!IS_REMOTE_MODE && !this.activeProcess) return createErrorResponse('No active Godot process");
     expect(sourceCode).toContain("if (!this.gameConnection.connected) return createErrorResponse('Not connected");
   });
 
